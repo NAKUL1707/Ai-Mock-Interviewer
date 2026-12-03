@@ -138,77 +138,79 @@ export default function InterviewSession() {
   const [sessionId, setSessionId]       = useState<string | null>(null);
 
   const recognitionRef = useRef<SpeechRecognition | null>(null);
+  const baseTextRef    = useRef<string>("");
 
   // ── Fetch questions on mount ───────────────────────────────────────────────
   useEffect(() => {
-  const load = async () => {
-    try {
-      // create session in DB first — role/language are passed through as-is
-      // (either can be undefined; api.ts + backend need to accept that)
-      const session = await createSession(config.role, config.language, config.focus, config.difficulty);
-      setSessionId(session.id); // add sessionId to state
+    let isMounted = true;
+    const load = async () => {
+      try {
+        const qs = await generateQuestions(config.role, config.language, config.focus, config.difficulty);
+        if (!isMounted) return;
 
-      // get questions from backend
-      const qs = await generateQuestions(config.role, config.language, config.focus, config.difficulty);
-      setQuestions(qs);
-      setLoading(false);
-    } catch (err: any) {
-      setError(err.message);
-      setLoading(false);
-    }
-  };
-  load();
-}, []);
+        const session = await createSession(config.role, config.language, config.focus, config.difficulty);
+        if (!isMounted) return;
+        setSessionId(session.id);
+        setQuestions(qs);
+        setLoading(false);
+      } catch (err: unknown) {
+        if (!isMounted) return;
+        setError(err instanceof Error ? err.message : "Failed to load questions");
+        setLoading(false);
+      }
+    };
+
+    void load();
+
+    return () => {
+      isMounted = false;
+      recognitionRef.current?.stop();
+    };
+  }, [config.difficulty, config.focus, config.language, config.role]);
 
   // ── Voice input ────────────────────────────────────────────────────────────
- const toggleVoice = () => {
-  console.log("SpeechRecognition:", window.SpeechRecognition);
-  console.log("webkitSpeechRecognition:", window.webkitSpeechRecognition);
+  const toggleVoice = () => {
+    const SpeechRecognitionAPI =
+      window.SpeechRecognition || window.webkitSpeechRecognition;
 
-  const SpeechRecognitionAPI =
-    window.SpeechRecognition || window.webkitSpeechRecognition;
-
-  if (!SpeechRecognitionAPI) {
-    console.log("❌ Not supported in this browser");
-    alert("Your browser doesn't support voice input. Please type your answer.");
-    return;
-  }
-
-  if (isListening) {
-    recognitionRef.current?.stop();
-    setIsListening(false);
-    return;
-  }
-
-  const recognition = new SpeechRecognitionAPI();
-  recognition.continuous = true;
-  recognition.interimResults = true;
-  recognition.lang = "en-US";
-
-  recognition.onresult = (event: SpeechRecognitionEvent) => {
-    console.log("✅ Got result:", event.results);
-    let transcript = "";
-    for (let i = 0; i < event.results.length; i++) {
-      transcript += event.results[i][0].transcript;
+    if (!SpeechRecognitionAPI) {
+      alert("Your browser doesn't support voice input. Please type your answer.");
+      return;
     }
-    setAnswer(transcript);
-  };
 
-  recognition.onend = () => {
-    console.log("🔴 Recognition ended");
-    setIsListening(false);
-  };
+    if (isListening) {
+      recognitionRef.current?.stop();
+      setIsListening(false);
+      return;
+    }
 
-  recognition.onerror = (event: SpeechRecognitionErrorEvent) => {
-    console.log("❌ Error:", event.error); // ← THIS is what we need to see
-    setIsListening(false);
-  };
+    baseTextRef.current = answer.trim() ? `${answer.trim()} ` : "";
 
-  recognition.start();
-  console.log("🎙️ Recognition started");
-  recognitionRef.current = recognition;
-  setIsListening(true);
-};
+    const recognition = new SpeechRecognitionAPI();
+    recognition.continuous = true;
+    recognition.interimResults = true;
+    recognition.lang = "en-US";
+
+    recognition.onresult = (event: SpeechRecognitionEvent) => {
+      let transcript = "";
+      for (let i = 0; i < event.results.length; i++) {
+        transcript += event.results[i][0].transcript;
+      }
+      setAnswer(baseTextRef.current + transcript);
+    };
+
+    recognition.onend = () => {
+      setIsListening(false);
+    };
+
+    recognition.onerror = () => {
+      setIsListening(false);
+    };
+
+    recognition.start();
+    recognitionRef.current = recognition;
+    setIsListening(true);
+  };
 
   // ── Submit / Skip ──────────────────────────────────────────────────────────
   const handleSubmit = () => {

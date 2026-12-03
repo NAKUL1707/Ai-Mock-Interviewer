@@ -1,5 +1,6 @@
 import { Request, Response } from "express";
 import { AuthRequest } from "../Middlewares/Auth_Middleware";
+import { GROQ_CHAT_URL, GROQ_MODEL } from "../Config/Groq";
 
 
 
@@ -43,15 +44,15 @@ Return ONLY a valid JSON array, no markdown, no explanation. Each item must have
 Example:
 [{"question":"...","hint":"...","type":"TECHNICAL"}]`;
 
-    const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+    const response = await fetch(GROQ_CHAT_URL, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         "Authorization": `Bearer ${GROQ_API_KEY}`,
       },
       body: JSON.stringify({
-        model: "llama3-70b-8192",
-        max_tokens: 1000,
+        model: GROQ_MODEL,
+        max_tokens: 2500,
         temperature: 0.7,
         messages: [
           {
@@ -63,15 +64,19 @@ Example:
       }),
     });
 
-   if (!response.ok) {
-  const errorText = await response.text();
-  console.log("Groq error:", errorText); // ← shows exact error
-  throw new Error(`Groq error: ${response.status}`);
-}
+    if (!response.ok) {
+      const errorText = await response.text();
+      console.error("Groq error:", errorText);
+      throw new Error(`Groq error: ${response.status}`);
+    }
+
     const data = await response.json();
-    const text = data.choices?.[0]?.message?.content ?? "[]";
-    const clean = text.replace(/```json|```/g, "").trim();
-    const questions = JSON.parse(clean);
+    const rawText = data.choices?.[0]?.message?.content ?? "[]";
+    const clean = rawText.replace(/```json|```/gi, "").trim();
+    const startIdx = clean.indexOf("[");
+    const endIdx = clean.lastIndexOf("]");
+    const jsonStr = (startIdx !== -1 && endIdx !== -1) ? clean.substring(startIdx, endIdx + 1) : clean;
+    const questions = JSON.parse(jsonStr);
 
     res.json({ questions });
   } catch (err) {

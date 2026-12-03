@@ -46,6 +46,10 @@ export const login = async (req: Request, res: Response) => {
       return res.status(401).json({ error: "Invalid credentials" });
     }
 
+    if (!user.passwordHash || user.passwordHash === "GOOGLE_AUTH") {
+      return res.status(400).json({ error: "This account was registered with Google. Please log in with Google." });
+    }
+
     const valid = await bcrypt.compare(password, user.passwordHash);
     if (!valid) {
       return res.status(401).json({ error: "Invalid credentials" });

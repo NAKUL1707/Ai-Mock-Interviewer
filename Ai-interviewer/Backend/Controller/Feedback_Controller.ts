@@ -1,6 +1,7 @@
 import { Request, Response } from "express";
 import prisma from "../DB/Prisma";
 import { AuthRequest } from "../Middlewares/Auth_Middleware";
+import { GROQ_CHAT_URL, GROQ_MODEL } from "../Config/Groq";
 
 const GROQ_API_KEY = process.env.GROQ_API_KEY;
 
@@ -29,15 +30,15 @@ Return ONLY a valid JSON array with exactly ${questions.length} items. Each item
 
 Example: [{"score":8.5,"improvement":"Use the STAR method more strictly.","idealAnswer":"..."}]`;
 
-    const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+    const response = await fetch(GROQ_CHAT_URL, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         "Authorization": `Bearer ${GROQ_API_KEY}`,
       },
       body: JSON.stringify({
-        model: "llama3-70b-8192",
-        max_tokens: 1500,
+        model: GROQ_MODEL,
+        max_tokens: 3000,
         temperature: 0.3,
         messages: [
           {
@@ -49,46 +50,62 @@ Example: [{"score":8.5,"improvement":"Use the STAR method more strictly.","ideal
       }),
     });
 
-    if (!response.ok) throw new Error(`Groq error: ${response.status}`);
+    if (!response.ok) {
+      const err = await response.text();
+      console.error("Groq error:", err);
+      throw new Error(`Groq error: ${response.status}`);
+    }
 
     const data = await response.json();
-    const text = data.choices?.[0]?.message?.content ?? "[]";
-    const clean = text.replace(/```json|```/g, "").trim();
-    const feedbacks = JSON.parse(clean);
+    const rawText = data.choices?.[0]?.message?.content ?? "[]";
+    const clean = rawText.replace(/```json|```/gi, "").trim();
+    const startIdx = clean.indexOf("[");
+    const endIdx = clean.lastIndexOf("]");
+    const jsonStr = (startIdx !== -1 && endIdx !== -1) ? clean.substring(startIdx, endIdx + 1) : clean;
+    const feedbacks = JSON.parse(jsonStr);
 
-    // save to DB if sessionId provided
+    // save to DB if sessionId provided (and not already saved)
     if (sessionId) {
-      for (let i = 0; i < questions.length; i++) {
-        const q = await prisma.question.create({
-          data: {
-            sessionId,
-            question: questions[i].question,
-            hint: questions[i].hint,
-            type: questions[i].type,
-            userAnswer: answers[i] || "",
-          },
-        });
+      const existingQuestions = await prisma.question.findMany({
+        where: { sessionId },
+      });
 
-        await prisma.feedback.create({
-          data: {
-            questionId: q.id,
-            score: feedbacks[i].score,
-            improvement: feedbacks[i].improvement,
-            idealAnswer: feedbacks[i].idealAnswer,
-          },
+      if (existingQuestions.length === 0) {
+        for (let i = 0; i < questions.length; i++) {
+          const q = await prisma.question.create({
+            data: {
+              sessionId,
+              question: questions[i].question,
+              hint: questions[i].hint,
+              type: questions[i].type,
+              userAnswer: answers[i] || "",
+            },
+          });
+
+          if (feedbacks[i]) {
+            await prisma.feedback.create({
+              data: {
+                questionId: q.id,
+                score: Number(feedbacks[i].score) || 0,
+                improvement: feedbacks[i].improvement || "",
+                idealAnswer: feedbacks[i].idealAnswer || "",
+              },
+            });
+          }
+        }
+
+        // update session avg score
+        const avg = feedbacks.reduce((sum: number, f: any) => sum + (Number(f.score) || 0), 0) / (feedbacks.length || 1);
+        await prisma.session.update({
+          where: { id: sessionId },
+          data: { avgScore: Math.round(avg * 10) / 10 },
         });
       }
-
-      // update session avg score
-      const avg = feedbacks.reduce((sum: number, f: any) => sum + f.score, 0) / feedbacks.length;
-      await prisma.session.update({
-        where: { id: sessionId },
-        data: { avgScore: avg },
-      });
     }
 
     res.json({ feedbacks });
   } catch (err) {
+    console.error("scoreFeedback error:", err);
     res.status(500).json({ error: "Failed to score feedback" });
   }
 };
@@ -114,15 +131,15 @@ Return ONLY valid JSON with exactly these fields:
   
 }`;
 
-    const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+    const response = await fetch(GROQ_CHAT_URL, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         "Authorization": `Bearer ${GROQ_API_KEY}`,
       },
       body: JSON.stringify({
-        model: "llama3-70b-8192",
-        max_tokens: 1000,
+        model: GROQ_MODEL,
+        max_tokens: 2000,
         temperature: 0.3,
         messages: [
           { role: "system", content: "You are an expert interview coach. Always respond with valid JSON only. No markdown." },
@@ -133,17 +150,21 @@ Return ONLY valid JSON with exactly these fields:
 
     if (!response.ok) {
       const err = await response.text();
-      console.log("Groq error:", err);
+      console.error("Groq error:", err);
       throw new Error(`Groq error: ${response.status}`);
     }
 
     const data = await response.json();
-    const text = data.choices?.[0]?.message?.content ?? "{}";
-    const clean = text.replace(/```json|```/g, "").trim();
-    const feedback = JSON.parse(clean);
+    const rawText = data.choices?.[0]?.message?.content ?? "{}";
+    const clean = rawText.replace(/```json|```/gi, "").trim();
+    const startIdx = clean.indexOf("{");
+    const endIdx = clean.lastIndexOf("}");
+    const jsonStr = (startIdx !== -1 && endIdx !== -1) ? clean.substring(startIdx, endIdx + 1) : clean;
+    const feedback = JSON.parse(jsonStr);
 
     res.json({ feedback });
   } catch (err) {
+    console.error("detailFeedback error:", err);
     res.status(500).json({ error: "Failed to get detailed feedback" });
   }
 };

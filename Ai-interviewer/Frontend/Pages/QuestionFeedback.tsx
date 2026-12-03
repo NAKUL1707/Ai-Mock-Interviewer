@@ -49,24 +49,10 @@ const InterviewIcon = () => (
   </svg>
 );
 
-const QuestionBankIcon = () => (
-  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-    <rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/>
-    <rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/>
-  </svg>
-);
-
 const AnalyticsIcon = () => (
   <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
     <line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/>
     <line x1="6" y1="20" x2="6" y2="14"/><line x1="2" y1="20" x2="22" y2="20"/>
-  </svg>
-);
-
-const SettingsIcon = () => (
-  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-    <circle cx="12" cy="12" r="3"/>
-    <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
   </svg>
 );
 
@@ -141,9 +127,7 @@ function Sidebar({ activePage }: { activePage: string }) {
   const items = [
     { label: "Home", icon: <HomeIcon />, path: "/" },
     { label: "Mock Interviews", icon: <InterviewIcon />, path: "/dashboard" },
-    { label: "Question Bank", icon: <QuestionBankIcon />, path: "/question-bank" },
-    { label: "Analytics", icon: <AnalyticsIcon />, path: "/analytics" },
-    { label: "Settings", icon: <SettingsIcon />, path: "/settings" },
+    { label: "Feedback Summary", icon: <AnalyticsIcon />, path: "/feedback" },
   ];
 
   return (
@@ -296,42 +280,45 @@ export default function QuestionFeedback() {
   const location = useLocation();
   const navigate = useNavigate();
 
-  const { config, questions, answers, currentIndex: initialIndex } = (location.state as {
+  const { config, questions, answers, sessionId, currentIndex: initialIndex } = (location.state as {
     config: SessionConfig;
     questions: Question[];
     answers: string[];
+    sessionId?: string | null;
     currentIndex: number;
-  }) ?? { config: null, questions: [], answers: [], currentIndex: 0 };
+  }) ?? { config: null, questions: [], answers: [], sessionId: null, currentIndex: 0 };
 
   const [currentIndex, setCurrentIndex] = useState(initialIndex ?? 0);
   const [feedback, setFeedback] = useState<DetailedFeedback | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [copied, setCopied] = useState(false);
 
   const currentQ = questions[currentIndex];
   const currentA = answers[currentIndex];
   const total = questions.length;
 
+  const [feedbackError, setFeedbackError] = useState("");
+  const [retryCount, setRetryCount] = useState(0);
+  const [copied, setCopied] = useState(false);
+  const loading = Boolean(currentQ && config && !feedback && !feedbackError);
+  const displayedError = feedbackError || (!currentQ || !config
+    ? "Interview details are missing. Return to the dashboard and try again."
+    : "");
+
   useEffect(() => {
     if (!currentQ || !config) {
-      setLoading(false);
       return;
     }
 
     let isMounted = true;
-    setLoading(true);
-    setFeedback(null);
 
     const loadFeedback = async () => {
       try {
         const fb = await getDetailedFeedback(currentQ, currentA, config);
         if (isMounted) {
           setFeedback(fb as DetailedFeedback);
-          setLoading(false);
         }
-      } catch {
+      } catch (err: unknown) {
         if (isMounted) {
-          setLoading(false);
+          setFeedbackError(err instanceof Error ? err.message : "Failed to load detailed feedback.");
         }
       }
     };
@@ -341,13 +328,15 @@ export default function QuestionFeedback() {
     return () => {
       isMounted = false;
     };
-  }, [currentA, currentQ, config]);
+  }, [currentA, currentQ, config, retryCount]);
 
   const handleNext = () => {
     if (currentIndex < total - 1) {
+      setFeedback(null);
+      setFeedbackError("");
       setCurrentIndex(currentIndex + 1);
     } else {
-      navigate("/feedback", { state: { config, questions, answers } });
+      navigate("/feedback", { state: { config, questions, answers, sessionId } });
     }
   };
 
@@ -369,7 +358,33 @@ export default function QuestionFeedback() {
           <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", flexDirection: "column", gap: "16px", minHeight: "calc(100vh - 56px)" }}>
             <div style={{ width: "40px", height: "40px", border: "3px solid #e5e7eb", borderTop: "3px solid #2563eb", borderRadius: "50%", animation: "spin 0.8s linear infinite" }} />
             <style>{`@keyframes spin { to { transform: rotate(360deg); } }`}</style>
-            <p style={{ color: "#6b7280", fontSize: "14px" }}>Analyzing your answer...</p>
+            {displayedError ? (
+              <>
+                <p role="alert" style={{ color: "#dc2626", fontSize: "14px", textAlign: "center" }}>
+                  {displayedError}
+                </p>
+                {currentQ && config && (
+                  <button
+                    onClick={() => {
+                      setFeedback(null);
+                      setFeedbackError("");
+                      setRetryCount((count) => count + 1);
+                    }}
+                    style={{ background: "#2563eb", color: "#fff", border: "none", padding: "10px 24px", borderRadius: "8px", cursor: "pointer", fontSize: "14px" }}
+                  >
+                    Try again
+                  </button>
+                )}
+                <button
+                  onClick={() => navigate("/dashboard")}
+                  style={{ background: "none", color: "#374151", border: "1px solid #d1d5db", padding: "10px 24px", borderRadius: "8px", cursor: "pointer", fontSize: "14px" }}
+                >
+                  Back to Dashboard
+                </button>
+              </>
+            ) : (
+              <p style={{ color: "#6b7280", fontSize: "14px" }}>Analyzing your answer...</p>
+            )}
           </div>
         </div>
       </div>
