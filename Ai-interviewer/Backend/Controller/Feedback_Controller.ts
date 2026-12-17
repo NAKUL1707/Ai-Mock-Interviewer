@@ -5,6 +5,28 @@ import { GROQ_CHAT_URL, GROQ_MODEL } from "../Config/Groq";
 
 const GROQ_API_KEY = process.env.GROQ_API_KEY;
 
+interface ScoredFeedback {
+  score: number;
+  improvement: string;
+  idealAnswer: string;
+}
+
+const isScoredFeedback = (value: unknown): value is ScoredFeedback => {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return false;
+  }
+
+  const feedback = value as Record<string, unknown>;
+  return (
+    typeof feedback.score === "number" &&
+    Number.isFinite(feedback.score) &&
+    feedback.score >= 0 &&
+    feedback.score <= 10 &&
+    typeof feedback.improvement === "string" &&
+    typeof feedback.idealAnswer === "string"
+  );
+};
+
 export const scoreFeedback = async (req: AuthRequest, res: Response) => {
   try {
     const { questions, answers, config, sessionId } = req.body;
@@ -23,12 +45,12 @@ export const scoreFeedback = async (req: AuthRequest, res: Response) => {
 Questions and answers:
 ${JSON.stringify(pairs, null, 2)}
 
-Return ONLY a valid JSON array with exactly ${questions.length} items. Each item must have:
+Return ONLY a valid JSON object with a "feedbacks" array containing exactly ${questions.length} items. Each item must have:
 - "score": number from 0 to 10 (one decimal allowed)
 - "improvement": one specific coaching tip (max 15 words)
 - "idealAnswer": one paragraph model answer (60-80 words, first person)
 
-Example: [{"score":8.5,"improvement":"Use the STAR method more strictly.","idealAnswer":"..."}]`;
+Example: {"feedbacks":[{"score":8.5,"improvement":"Use the STAR method more strictly.","idealAnswer":"I would describe the situation, explain my actions, and share the measurable result."}]}`;
 
     const response = await fetch(GROQ_CHAT_URL, {
       method: "POST",
@@ -40,10 +62,11 @@ Example: [{"score":8.5,"improvement":"Use the STAR method more strictly.","ideal
         model: GROQ_MODEL,
         max_tokens: 3000,
         temperature: 0.3,
+        response_format: { type: "json_object" },
         messages: [
           {
             role: "system",
-            content: "You are an expert interview coach. Always respond with valid JSON only. No markdown.",
+            content: "You are an expert interview coach. Return valid JSON only, using an object with a feedbacks array. No markdown.",
           },
           { role: "user", content: prompt },
         ],
@@ -57,12 +80,27 @@ Example: [{"score":8.5,"improvement":"Use the STAR method more strictly.","ideal
     }
 
     const data = await response.json();
-    const rawText = data.choices?.[0]?.message?.content ?? "[]";
-    const clean = rawText.replace(/```json|```/gi, "").trim();
-    const startIdx = clean.indexOf("[");
-    const endIdx = clean.lastIndexOf("]");
-    const jsonStr = (startIdx !== -1 && endIdx !== -1) ? clean.substring(startIdx, endIdx + 1) : clean;
-    const feedbacks = JSON.parse(jsonStr);
+    const rawText = data.choices?.[0]?.message?.content;
+    if (typeof rawText !== "string") {
+      throw new Error("Groq returned an empty feedback response");
+    }
+
+    const parsed: unknown = JSON.parse(rawText);
+    if (
+      typeof parsed !== "object" ||
+      parsed === null ||
+      Array.isArray(parsed) ||
+      !("feedbacks" in parsed) ||
+      !Array.isArray(parsed.feedbacks)
+    ) {
+      throw new Error("Groq returned an invalid feedback response");
+    }
+
+    const feedbackItems: unknown[] = parsed.feedbacks;
+    const feedbacks = feedbackItems.filter(isScoredFeedback);
+    if (feedbacks.length !== questions.length || feedbackItems.length !== questions.length) {
+      throw new Error("Groq returned an invalid number or shape of feedback items");
+    }
 
     // save to DB if sessionId provided (and not already saved)
     if (sessionId) {

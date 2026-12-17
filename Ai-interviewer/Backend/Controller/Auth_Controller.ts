@@ -47,7 +47,7 @@ export const login = async (req: Request, res: Response) => {
     }
 
     if (!user.passwordHash || user.passwordHash === "GOOGLE_AUTH") {
-      return res.status(400).json({ error: "This account was registered with Google. Please log in with Google." });
+      return res.status(400).json({ error: "This account was not registered with Google. Please log in with Google." });
     }
 
     const valid = await bcrypt.compare(password, user.passwordHash);
